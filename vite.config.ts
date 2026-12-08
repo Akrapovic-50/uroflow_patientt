@@ -10,15 +10,16 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'masked-icon.svg'],
       manifest: {
-        name: 'UroFlow Collect',
-        short_name: 'UroFlow',
-        description: 'Collecte audio/vidéo synchronisée pour étude uroflowmétrique',
-        theme_color: '#0284c7',
+        id: '/uroflow_patientt/',
+        name: 'UroFlow Patient',
+        short_name: 'UF Patient',
+        description: 'Suivi uroflowmétrique à domicile pour patient',
+        theme_color: '#059669',
         background_color: '#020617',
         display: 'standalone',
         orientation: 'portrait',
-        start_url: '/uroflow_collect_pwa/',
-        scope: '/uroflow_collect_pwa/',
+        start_url: '/uroflow_patientt/',
+        scope: '/uroflow_patientt/',
         icons: [
           {
             src: 'https://cdn-icons-png.flaticon.com/512/2966/2966327.png',
@@ -30,7 +31,7 @@ export default defineConfig({
       },
       workbox: {
         globPatterns: ['**/*.{js,css,html,ico,png,svg,json,woff2}'],
-        navigateFallback: '/uroflow_collect_pwa/index.html',
+        navigateFallback: '/uroflow_patientt/index.html',
         cleanupOutdatedCaches: true
       }
     })
