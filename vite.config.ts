@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 import { VitePWA } from 'vite-plugin-pwa';
 
 export default defineConfig({
-  base: '/uroflow_collect_pwa/',
+  base: '/uroflow_patientt/',
   plugins: [
     react(),
     VitePWA({
