@@ -732,8 +732,8 @@ export default function App() {
                 <CloudUpload className="w-5 h-5" />
                 <span>
                   {language === 'fr'
-                    ? 'Enregistrer & Envoyer Cloud'
-                    : 'Sjel o Sift l-Cloud'}
+                    ? 'Enregistrer & Envoyer au Médecin'
+                    : 'Sjel o Sift l-Tbib'}
                 </span>
               </button>
 
