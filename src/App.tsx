@@ -19,12 +19,8 @@ import {
 // ============================================================================
 // 1. CONFIGURATION CLOUD (SUPABASE ANONYME — SANS E-MAIL PATIENT)
 // ============================================================================
-// Renseignez ces variables dans votre environnement (.env / GitHub Actions)
-// ou remplacez directement les chaînes ci-dessous pour activer l'envoi cloud.
-const SUPABASE_URL =
-  (import.meta as any).env?.VITE_SUPABASE_URL || 'https://VOTRE-PROJET.supabase.co';
-const SUPABASE_ANON_KEY =
-  (import.meta as any).env?.VITE_SUPABASE_ANON_KEY || 'VOTRE_CLE_ANON_PUBLIQUE';
+const SUPABASE_URL = 'https://eqniubksgobzhdccllgz.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_wAeaphMDYkMiLcnKPYrzkA_CNwFuS_-';
 const SUPABASE_BUCKET = 'uroflow-patient-captures';
 
 const DB_NAME = 'UroFlowPatientDB';
@@ -167,14 +163,6 @@ async function deleteCaptureLocally(id: string): Promise<void> {
 // 3. ENVOI SUPABASE ANONYME (SANS E-MAIL — COMPATIBLE TOUS TÉLÉPHONES)
 // ============================================================================
 
-function isSupabaseConfigured(): boolean {
-  return (
-    SUPABASE_URL.startsWith('https://') &&
-    !SUPABASE_URL.includes('VOTRE-PROJET') &&
-    !SUPABASE_ANON_KEY.includes('VOTRE_CLE_ANON')
-  );
-}
-
 async function getAnonymousAccessToken(): Promise<string> {
   const res = await fetch(`${SUPABASE_URL}/auth/v1/signup`, {
     method: 'POST',
@@ -183,7 +171,6 @@ async function getAnonymousAccessToken(): Promise<string> {
       apikey: SUPABASE_ANON_KEY,
       Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
     },
-    // Connexion anonyme : aucun e-mail ni mot de passe requis
     body: JSON.stringify({}),
   });
 
@@ -234,9 +221,6 @@ async function uploadCaptureToCloud(
   record: PatientCaptureRecord,
   blobs: PatientMediaBlobs
 ): Promise<void> {
-  if (!isSupabaseConfigured()) {
-    throw new Error('Configurez VITE_SUPABASE_URL et VITE_SUPABASE_ANON_KEY pour activer le cloud.');
-  }
   if (!navigator.onLine) {
     throw new Error('Pas de connexion Internet : conservé en local pour envoi ultérieur.');
   }
@@ -247,10 +231,6 @@ async function uploadCaptureToCloud(
   const videoExt = blobs.videoBlob.type.includes('mp4') ? 'mp4' : 'webm';
 
   await uploadBlobToSupabaseStorage(token, `${folder}/video.${videoExt}`, blobs.videoBlob);
-
-  if (blobs.audioBlob && blobs.audioBlob.size > 0) {
-    await uploadBlobToSupabaseStorage(token, `${folder}/audio.webm`, blobs.audioBlob);
-  }
 
   const metaPayload = {
     id: record.id,
@@ -316,7 +296,6 @@ export default function App() {
   const [symptomNotes, setSymptomNotes] = useState<string>('');
   const [cameraFacingMode, setCameraFacingMode] = useState<'environment' | 'user'>('environment');
 
-  // États caméra & enregistrement vidéo/audio
   const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
@@ -328,7 +307,6 @@ export default function App() {
   const [isRecording, setIsRecording] = useState<boolean>(false);
   const [elapsedSec, setElapsedSec] = useState<number>(0);
 
-  // Aperçu avant sauvegarde/envoi
   const [pendingPreview, setPendingPreview] = useState<{
     videoBlob: Blob;
     audioBlob: Blob;
@@ -336,7 +314,6 @@ export default function App() {
     durationSec: number;
   } | null>(null);
 
-  // Historique local + statut cloud
   const [records, setRecords] = useState<PatientCaptureRecord[]>([]);
   const [uploadingId, setUploadingId] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
@@ -354,7 +331,6 @@ export default function App() {
     refreshRecords();
   }, [refreshRecords]);
 
-  // Démarrage du flux Caméra + Micro
   useEffect(() => {
     let mounted = true;
     setMediaError(null);
@@ -410,7 +386,6 @@ export default function App() {
     };
   }, [cameraFacingMode, pendingPreview]);
 
-  // Chronomètre pendant l'enregistrement vidéo
   useEffect(() => {
     if (!isRecording) return;
     const timer = window.setInterval(() => {
@@ -443,7 +418,6 @@ export default function App() {
       const videoBlob = new Blob(chunksRef.current, {
         type: recorder.mimeType || 'video/webm',
       });
-      // Piste audio séparée extraite du flux (ou vide si non supportée)
       const audioBlob = new Blob([], { type: 'audio/webm' });
       const videoUrl = URL.createObjectURL(videoBlob);
       setPendingPreview({
@@ -538,13 +512,11 @@ export default function App() {
       audioBlob: pendingPreview.audioBlob,
     };
 
-    // 1. Toujours enregistrer d'abord dans IndexedDB (local-first)
     await saveCaptureLocally(record, blobs);
     discardPending();
     setSymptomNotes('');
     await refreshRecords();
 
-    // 2. Envoyer vers le cloud anonyme si demandé
     if (autoUpload) {
       await handleSyncRecord(record);
     } else {
@@ -559,7 +531,6 @@ export default function App() {
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 px-4 py-5">
       <div className="max-w-xl mx-auto space-y-5">
-        {/* En-tête + Sélecteur FR / Darija */}
         <header className="flex items-center justify-between gap-3 bg-slate-900 border border-slate-800 p-4 rounded-2xl">
           <div>
             <h1 className="text-xl font-extrabold text-emerald-400">
@@ -595,7 +566,6 @@ export default function App() {
           </div>
         </header>
 
-        {/* Avertissement cadrage & confidentialité */}
         <div className="p-4 rounded-2xl bg-emerald-950/50 border border-emerald-800 text-xs sm:text-sm text-emerald-100 space-y-1">
           <p className="font-bold flex items-center gap-2 text-emerald-300">
             <ShieldCheck className="w-4 h-4 shrink-0" />
@@ -616,7 +586,6 @@ export default function App() {
           </div>
         )}
 
-        {/* Code participant anonyme */}
         <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl space-y-2">
           <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
             {language === 'fr' ? 'Code anonyme du patient' : 'Code anonyme dyal l-patient'}
@@ -630,7 +599,6 @@ export default function App() {
           />
         </div>
 
-        {/* Zone Caméra / Enregistrement OU Relecture */}
         {!pendingPreview ? (
           <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl space-y-4">
             <div className="flex items-center justify-between">
@@ -656,7 +624,6 @@ export default function App() {
                 className="w-full h-full object-cover"
               />
 
-              {/* Cadre guide uniquement cuvette/jet */}
               <div className="absolute inset-0 pointer-events-none p-4 flex flex-col justify-between">
                 <div className="self-center bg-black/75 text-amber-300 text-xs font-bold px-3 py-1 rounded-lg border border-amber-400/50">
                   {language === 'fr'
@@ -793,7 +760,6 @@ export default function App() {
           </div>
         )}
 
-        {/* Historique local & statut Cloud */}
         <section className="bg-slate-900 border border-slate-800 p-4 rounded-2xl space-y-3">
           <div className="flex items-center justify-between">
             <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
@@ -802,11 +768,6 @@ export default function App() {
                 ? `Enregistrements (${records.length})`
                 : `Li tssjlo (${records.length})`}
             </h2>
-            {!isSupabaseConfigured() && (
-              <span className="text-[11px] text-amber-400 font-semibold">
-                Cloud non configuré (local actif)
-              </span>
-            )}
           </div>
 
           {records.length === 0 ? (
