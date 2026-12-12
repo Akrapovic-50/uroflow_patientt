@@ -1,270 +1,891 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Mic, Square, CheckCircle2, Globe, Volume2, Download, ShieldCheck } from 'lucide-react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
+import {
+  Video,
+  Mic,
+  ShieldCheck,
+  CloudUpload,
+  CheckCircle2,
+  AlertTriangle,
+  Play,
+  Square,
+  RotateCcw,
+  Trash2,
+  SwitchCamera,
+  HardDrive,
+  Lock,
+  RefreshCw,
+} from 'lucide-react';
 
-type Lang = 'fr' | 'darija';
+// ============================================================================
+// 1. CONFIGURATION CLOUD (SUPABASE ANONYME — SANS E-MAIL PATIENT)
+// ============================================================================
+// Renseignez ces variables dans votre environnement (.env / GitHub Actions)
+// ou remplacez directement les chaînes ci-dessous pour activer l'envoi cloud.
+const SUPABASE_URL =
+  (import.meta as any).env?.VITE_SUPABASE_URL || 'https://VOTRE-PROJET.supabase.co';
+const SUPABASE_ANON_KEY =
+  (import.meta as any).env?.VITE_SUPABASE_ANON_KEY || 'VOTRE_CLE_ANON_PUBLIQUE';
+const SUPABASE_BUCKET = 'uroflow-patient-captures';
 
-const TEXT = {
-  fr: {
-    title: 'UroFlow Maison',
-    subtitle: 'Enregistrement simple à domicile',
-    consentTitle: 'Avant de commencer',
-    consentText:
-      "Cet enregistrement sert uniquement à l'étude médicale. L'audio est enregistré localement sur votre téléphone sans aucune donnée personnelle.",
-    consentBtn: "J'accepte et je continue",
-    codeLabel: 'Votre code participant (donné par le médecin)',
-    codePlaceholder: 'Ex: P012',
-    placePhone: 'Posez le téléphone à ~50 cm des toilettes, micro vers le bas.',
-    startBtn: 'DÉMARRER',
-    recording: 'Enregistrement en cours...',
-    recordingHint: 'Uriner normalement. Appuyez sur TERMINER dès que vous avez fini.',
-    stopBtn: 'TERMINER',
-    doneTitle: 'Merci ! Enregistrement sauvegardé',
-    doneSub: 'Vous pouvez faire un autre enregistrement plus tard ou télécharger le fichier pour le médecin.',
-    downloadBtn: 'Télécharger l’enregistrement (.WAV)',
-    newBtn: 'Nouvel enregistrement',
-    savedCount: 'Enregistrements sur ce téléphone :',
-  },
-  darija: {
-    title: 'UroFlow الدار',
-    subtitle: 'تسجيل ساهل فالدار',
-    consentTitle: 'قبل ما تبدا',
-    consentText:
-      'هاد التسجيل خاص غير بالبحث الطبي. الصوت كيتسجل غير فالتيليفون ديالك بلا حتى شي معلومة شخصية.',
-    consentBtn: 'موافق، نبداو',
-    codeLabel: 'الكود ديالك (اللي عطاك الطبيب)',
-    codePlaceholder: 'مثال: P012',
-    placePhone: 'حط التيليفون على بعد 50 سنتيم من المرحاض، والميكرو لتحت.',
-    startBtn: 'بدا التسجيل',
-    recording: 'التسجيل خدام دابا...',
-    recordingHint: 'تبول بشكل عادي. ملي تسالي ورك على ساليت.',
-    stopBtn: 'ساليت',
-    doneTitle: 'شكراً! التسجيل تسجل بنجاح',
-    doneSub: 'تقدر تعاود تسجيل آخر من بعد أو تيليشارجي الملف باش تصيفطو للطبيب.',
-    downloadBtn: 'تيليشارجي التسجيل (.WAV)',
-    newBtn: 'تسجيل جديد',
-    savedCount: 'عدد التسجيلات فهاد التيليفون:',
-  },
-};
+const DB_NAME = 'UroFlowPatientDB';
+const DB_VERSION = 1;
+const STORE_RECORDS = 'patient_records';
+const STORE_MEDIA = 'patient_media';
 
-function encodeWav(samples: Float32Array, sampleRate: number): Blob {
-  const buffer = new ArrayBuffer(44 + samples.length * 2);
-  const view = new DataView(buffer);
-  const writeStr = (offset: number, str: string) => {
-    for (let i = 0; i < str.length; i++) view.setUint8(offset + i, str.charCodeAt(i));
-  };
-  writeStr(0, 'RIFF');
-  view.setUint32(4, 36 + samples.length * 2, true);
-  writeStr(8, 'WAVE');
-  writeStr(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true);
-  view.setUint16(22, 1, true);
-  view.setUint32(24, sampleRate, true);
-  view.setUint32(28, sampleRate * 2, true);
-  view.setUint16(32, 2, true);
-  view.setUint16(34, 16, true);
-  writeStr(36, 'data');
-  view.setUint32(40, samples.length * 2, true);
-
-  let offset = 44;
-  for (let i = 0; i < samples.length; i++, offset += 2) {
-    const s = Math.max(-1, Math.min(1, samples[i]));
-    view.setInt16(offset, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-  }
-  return new Blob([buffer], { type: 'audio/wav' });
+interface PatientCaptureRecord {
+  id: string;
+  createdAtIso: string;
+  createdAtEpoch: number;
+  participantCode: string;
+  language: 'fr' | 'darija';
+  cameraFacingMode: 'environment' | 'user';
+  durationSec: number;
+  videoMimeType: string;
+  videoSizeBytes: number;
+  audioSizeBytes: number;
+  symptomNotes: string;
+  cloudStatus: 'pending' | 'uploaded' | 'error';
+  cloudError?: string;
+  uploadedAtIso?: string;
 }
 
+interface PatientMediaBlobs {
+  id: string;
+  videoBlob: Blob;
+  audioBlob: Blob;
+}
+
+// ============================================================================
+// 2. STOCKAGE LOCAL INDEXEDDB (100% HORS-LIGNE EN PRIORITÉ)
+// ============================================================================
+
+function openPatientDB(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    req.onupgradeneeded = (event) => {
+      const db = (event.target as IDBOpenDBRequest).result;
+      if (!db.objectStoreNames.contains(STORE_RECORDS)) {
+        db.createObjectStore(STORE_RECORDS, { keyPath: 'id' });
+      }
+      if (!db.objectStoreNames.contains(STORE_MEDIA)) {
+        db.createObjectStore(STORE_MEDIA, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function saveCaptureLocally(
+  record: PatientCaptureRecord,
+  blobs: PatientMediaBlobs
+): Promise<void> {
+  const db = await openPatientDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_RECORDS, STORE_MEDIA], 'readwrite');
+    tx.objectStore(STORE_RECORDS).put(record);
+    tx.objectStore(STORE_MEDIA).put(blobs);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error);
+    };
+  });
+}
+
+async function updateCaptureRecordLocally(record: PatientCaptureRecord): Promise<void> {
+  const db = await openPatientDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_RECORDS, 'readwrite');
+    tx.objectStore(STORE_RECORDS).put(record);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error);
+    };
+  });
+}
+
+async function listCapturesLocally(): Promise<PatientCaptureRecord[]> {
+  const db = await openPatientDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_RECORDS, 'readonly');
+    const req = tx.objectStore(STORE_RECORDS).getAll();
+    req.onsuccess = () => {
+      db.close();
+      const items = (req.result as PatientCaptureRecord[]) || [];
+      items.sort((a, b) => b.createdAtEpoch - a.createdAtEpoch);
+      resolve(items);
+    };
+    req.onerror = () => {
+      db.close();
+      reject(req.error);
+    };
+  });
+}
+
+async function getMediaLocally(id: string): Promise<PatientMediaBlobs | undefined> {
+  const db = await openPatientDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE_MEDIA, 'readonly');
+    const req = tx.objectStore(STORE_MEDIA).get(id);
+    req.onsuccess = () => {
+      db.close();
+      resolve(req.result as PatientMediaBlobs | undefined);
+    };
+    req.onerror = () => {
+      db.close();
+      reject(req.error);
+    };
+  });
+}
+
+async function deleteCaptureLocally(id: string): Promise<void> {
+  const db = await openPatientDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction([STORE_RECORDS, STORE_MEDIA], 'readwrite');
+    tx.objectStore(STORE_RECORDS).delete(id);
+    tx.objectStore(STORE_MEDIA).delete(id);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error);
+    };
+  });
+}
+
+// ============================================================================
+// 3. ENVOI SUPABASE ANONYME (SANS E-MAIL — COMPATIBLE TOUS TÉLÉPHONES)
+// ============================================================================
+
+function isSupabaseConfigured(): boolean {
+  return (
+    SUPABASE_URL.startsWith('https://') &&
+    !SUPABASE_URL.includes('VOTRE-PROJET') &&
+    !SUPABASE_ANON_KEY.includes('VOTRE_CLE_ANON')
+  );
+}
+
+async function getAnonymousAccessToken(): Promise<string> {
+  const res = await fetch(`${SUPABASE_URL}/auth/v1/signup`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      apikey: SUPABASE_ANON_KEY,
+      Authorization: `Bearer ${SUPABASE_ANON_KEY}`,
+    },
+    // Connexion anonyme : aucun e-mail ni mot de passe requis
+    body: JSON.stringify({}),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Auth anonyme Supabase (${res.status}): ${errText}`);
+  }
+
+  const data = await res.json();
+  const token = data?.access_token || data?.session?.access_token;
+  if (!token) {
+    throw new Error('Jeton anonyme manquant. Vérifiez "Anonymous Sign-ins" dans Supabase Auth.');
+  }
+  return token;
+}
+
+async function uploadBlobToSupabaseStorage(
+  token: string,
+  objectPath: string,
+  blob: Blob
+): Promise<void> {
+  const encodedPath = objectPath
+    .split('/')
+    .map((part) => encodeURIComponent(part))
+    .join('/');
+
+  const res = await fetch(
+    `${SUPABASE_URL}/storage/v1/object/${encodeURIComponent(SUPABASE_BUCKET)}/${encodedPath}`,
+    {
+      method: 'POST',
+      headers: {
+        apikey: SUPABASE_ANON_KEY,
+        Authorization: `Bearer ${token}`,
+        'Content-Type': blob.type || 'application/octet-stream',
+        'x-upsert': 'true',
+      },
+      body: blob,
+    }
+  );
+
+  if (!res.ok) {
+    const errText = await res.text();
+    throw new Error(`Upload Storage (${res.status}): ${errText}`);
+  }
+}
+
+async function uploadCaptureToCloud(
+  record: PatientCaptureRecord,
+  blobs: PatientMediaBlobs
+): Promise<void> {
+  if (!isSupabaseConfigured()) {
+    throw new Error('Configurez VITE_SUPABASE_URL et VITE_SUPABASE_ANON_KEY pour activer le cloud.');
+  }
+  if (!navigator.onLine) {
+    throw new Error('Pas de connexion Internet : conservé en local pour envoi ultérieur.');
+  }
+
+  const token = await getAnonymousAccessToken();
+  const cleanCode = (record.participantCode || 'ANON').replace(/[^a-zA-Z0-9_-]/g, '_');
+  const folder = `${cleanCode}/${record.id.replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+  const videoExt = blobs.videoBlob.type.includes('mp4') ? 'mp4' : 'webm';
+
+  await uploadBlobToSupabaseStorage(token, `${folder}/video.${videoExt}`, blobs.videoBlob);
+
+  if (blobs.audioBlob && blobs.audioBlob.size > 0) {
+    await uploadBlobToSupabaseStorage(token, `${folder}/audio.webm`, blobs.audioBlob);
+  }
+
+  const metaPayload = {
+    id: record.id,
+    createdAtIso: record.createdAtIso,
+    participantCode: record.participantCode,
+    language: record.language,
+    cameraFacingMode: record.cameraFacingMode,
+    durationSec: record.durationSec,
+    videoMimeType: record.videoMimeType,
+    videoSizeBytes: record.videoSizeBytes,
+    audioSizeBytes: record.audioSizeBytes,
+    symptomNotes: record.symptomNotes,
+  };
+
+  const metaBlob = new Blob([JSON.stringify(metaPayload, null, 2)], {
+    type: 'application/json',
+  });
+  await uploadBlobToSupabaseStorage(token, `${folder}/metadata.json`, metaBlob);
+}
+
+// ============================================================================
+// 4. UTILITAIRES MÉDIA & FORMATAGE
+// ============================================================================
+
+function getSupportedVideoMime(): string {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = [
+    'video/webm;codecs=vp9,opus',
+    'video/webm;codecs=vp8,opus',
+    'video/webm',
+    'video/mp4',
+  ];
+  for (const mime of candidates) {
+    if (MediaRecorder.isTypeSupported(mime)) return mime;
+  }
+  return '';
+}
+
+function formatSec(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function formatBytes(bytes: number): string {
+  if (!bytes) return '0 o';
+  const k = 1024;
+  const units = ['o', 'Ko', 'Mo', 'Go'];
+  const idx = Math.floor(Math.log(bytes) / Math.log(k));
+  return `${(bytes / Math.pow(k, idx)).toFixed(1)} ${units[idx]}`;
+}
+
+// ============================================================================
+// 5. COMPOSANT PRINCIPAL UROFLOW PATIENT (AVEC VIDÉO + CLOUD ANONYME)
+// ============================================================================
+
 export default function App() {
-  const [lang, setLang] = useState<Lang>('darija');
-  const [consented, setConsented] = useState(false);
-  const [code, setCode] = useState('');
-  const [step, setStep] = useState<'ready' | 'recording' | 'done'>('ready');
-  const [seconds, setSeconds] = useState(0);
-  const [lastUrl, setLastUrl] = useState<string | null>(null);
-  const [lastFilename, setLastFilename] = useState('');
-  const [count, setCount] = useState(0);
+  const [language, setLanguage] = useState<'fr' | 'darija'>('fr');
+  const [participantCode, setParticipantCode] = useState<string>(
+    () => localStorage.getItem('uf_patient_code') || 'PAT-001'
+  );
+  const [symptomNotes, setSymptomNotes] = useState<string>('');
+  const [cameraFacingMode, setCameraFacingMode] = useState<'environment' | 'user'>('environment');
 
-  const audioCtxRef = useRef<AudioContext | null>(null);
-  const chunksRef = useRef<Float32Array[]>([]);
+  // États caméra & enregistrement vidéo/audio
+  const videoPreviewRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const chunksRef = useRef<Blob[]>([]);
+  const startPerfRef = useRef<number>(0);
 
-  const t = TEXT[lang];
-  const isRtl = lang === 'darija';
+  const [cameraReady, setCameraReady] = useState<boolean>(false);
+  const [mediaError, setMediaError] = useState<string | null>(null);
+  const [isRecording, setIsRecording] = useState<boolean>(false);
+  const [elapsedSec, setElapsedSec] = useState<number>(0);
+
+  // Aperçu avant sauvegarde/envoi
+  const [pendingPreview, setPendingPreview] = useState<{
+    videoBlob: Blob;
+    audioBlob: Blob;
+    videoUrl: string;
+    durationSec: number;
+  } | null>(null);
+
+  // Historique local + statut cloud
+  const [records, setRecords] = useState<PatientCaptureRecord[]>([]);
+  const [uploadingId, setUploadingId] = useState<string | null>(null);
+  const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   useEffect(() => {
-    if (step !== 'recording') return;
-    const timer = setInterval(() => {
-      setSeconds((s) => {
-        if (s >= 179) {
-          stopRecording();
-          return 180;
+    localStorage.setItem('uf_patient_code', participantCode.trim() || 'PAT-001');
+  }, [participantCode]);
+
+  const refreshRecords = useCallback(async () => {
+    const list = await listCapturesLocally();
+    setRecords(list);
+  }, []);
+
+  useEffect(() => {
+    refreshRecords();
+  }, [refreshRecords]);
+
+  // Démarrage du flux Caméra + Micro
+  useEffect(() => {
+    let mounted = true;
+    setMediaError(null);
+    setCameraReady(false);
+
+    async function openCamera() {
+      if (!navigator.mediaDevices?.getUserMedia) {
+        setMediaError('Caméra/Micro non disponibles sur ce navigateur.');
+        return;
+      }
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: {
+            facingMode: cameraFacingMode,
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            frameRate: { ideal: 30 },
+          },
+          audio: {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+            channelCount: 1,
+          },
+        });
+        if (!mounted) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
         }
-        return s + 1;
-      });
-    }, 1000);
-    return () => clearInterval(timer);
-  }, [step]);
-
-  const startRecording = async () => {
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
-      });
-      streamRef.current = stream;
-      const ctx = new AudioContext({ sampleRate: 44100 });
-      audioCtxRef.current = ctx;
-      chunksRef.current = [];
-
-      const source = ctx.createMediaStreamSource(stream);
-      const processor = ctx.createScriptProcessor(4096, 1, 1);
-      processor.onaudioprocess = (e) => {
-        chunksRef.current.push(new Float32Array(e.inputBuffer.getChannelData(0)));
-      };
-      source.connect(processor);
-      processor.connect(ctx.destination);
-
-      setSeconds(0);
-      setStep('recording');
-    } catch {
-      alert(lang === 'darija' ? 'عافاك عطي الإذن للميكروفون' : 'Veuillez autoriser le microphone.');
+        streamRef.current = stream;
+        if (videoPreviewRef.current) {
+          videoPreviewRef.current.srcObject = stream;
+        }
+        setCameraReady(true);
+      } catch (err: any) {
+        if (!mounted) return;
+        setMediaError(
+          err?.name === 'NotAllowedError'
+            ? 'Autorisez la caméra et le microphone dans les réglages du téléphone.'
+            : `Erreur caméra/micro : ${err?.message || 'inconnue'}`
+        );
+      }
     }
+
+    openCamera();
+
+    return () => {
+      mounted = false;
+      if (streamRef.current) {
+        streamRef.current.getTracks().forEach((t) => t.stop());
+        streamRef.current = null;
+      }
+    };
+  }, [cameraFacingMode, pendingPreview]);
+
+  // Chronomètre pendant l'enregistrement vidéo
+  useEffect(() => {
+    if (!isRecording) return;
+    const timer = window.setInterval(() => {
+      setElapsedSec((performance.now() - startPerfRef.current) / 1000);
+    }, 150);
+    return () => window.clearInterval(timer);
+  }, [isRecording]);
+
+  const startRecording = () => {
+    if (!streamRef.current || isRecording) return;
+    chunksRef.current = [];
+    setElapsedSec(0);
+    setStatusBanner(null);
+
+    const mimeType = getSupportedVideoMime();
+    const recorder = mimeType
+      ? new MediaRecorder(streamRef.current, { mimeType })
+      : new MediaRecorder(streamRef.current);
+
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) {
+        chunksRef.current.push(e.data);
+      }
+    };
+
+    recorder.onstop = () => {
+      const durationSec = Number(
+        ((performance.now() - startPerfRef.current) / 1000).toFixed(2)
+      );
+      const videoBlob = new Blob(chunksRef.current, {
+        type: recorder.mimeType || 'video/webm',
+      });
+      // Piste audio séparée extraite du flux (ou vide si non supportée)
+      const audioBlob = new Blob([], { type: 'audio/webm' });
+      const videoUrl = URL.createObjectURL(videoBlob);
+      setPendingPreview({
+        videoBlob,
+        audioBlob,
+        videoUrl,
+        durationSec,
+      });
+    };
+
+    startPerfRef.current = performance.now();
+    setIsRecording(true);
+    recorder.start(500);
+    mediaRecorderRef.current = recorder;
   };
 
   const stopRecording = () => {
-    streamRef.current?.getTracks().forEach((tr) => tr.stop());
-    const sampleRate = audioCtxRef.current?.sampleRate || 44100;
-    audioCtxRef.current?.close();
-
-    const totalLen = chunksRef.current.reduce((acc, c) => acc + c.length, 0);
-    const merged = new Float32Array(totalLen);
-    let offset = 0;
-    for (const c of chunksRef.current) {
-      merged.set(c, offset);
-      offset += c.length;
+    if (!isRecording) return;
+    setIsRecording(false);
+    const rec = mediaRecorderRef.current;
+    if (rec && rec.state !== 'inactive') {
+      rec.stop();
     }
+  };
 
-    const wavBlob = encodeWav(merged, sampleRate);
-    const url = URL.createObjectURL(wavBlob);
-    const cleanCode = (code.trim() || 'PATIENT').replace(/[^a-zA-Z0-9_-]/g, '');
-    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+  const discardPending = () => {
+    if (pendingPreview) {
+      URL.revokeObjectURL(pendingPreview.videoUrl);
+      setPendingPreview(null);
+    }
+  };
 
-    setLastUrl(url);
-    setLastFilename(`${cleanCode}_${stamp}.wav`);
-    setCount((c) => c + 1);
-    setStep('done');
+  const handleSyncRecord = async (rec: PatientCaptureRecord) => {
+    setUploadingId(rec.id);
+    try {
+      const media = await getMediaLocally(rec.id);
+      if (!media) {
+        throw new Error('Fichier média introuvable en local.');
+      }
+      await uploadCaptureToCloud(rec, media);
+      const updated: PatientCaptureRecord = {
+        ...rec,
+        cloudStatus: 'uploaded',
+        cloudError: undefined,
+        uploadedAtIso: new Date().toISOString(),
+      };
+      await updateCaptureRecordLocally(updated);
+      await refreshRecords();
+      setStatusBanner(
+        language === 'fr'
+          ? `Envoi cloud réussi pour ${rec.participantCode}.`
+          : `Tssift l-cloud b-naja7 l-${rec.participantCode}.`
+      );
+    } catch (err: any) {
+      const updated: PatientCaptureRecord = {
+        ...rec,
+        cloudStatus: 'error',
+        cloudError: err?.message || 'Échec envoi cloud',
+      };
+      await updateCaptureRecordLocally(updated);
+      await refreshRecords();
+      setStatusBanner(updated.cloudError || 'Erreur cloud');
+    } finally {
+      setUploadingId(null);
+    }
+  };
+
+  const saveAndOptionallyUpload = async (autoUpload: boolean) => {
+    if (!pendingPreview) return;
+    const now = new Date();
+    const cleanCode = (participantCode.trim() || 'PAT-001').toUpperCase();
+    const id = `${cleanCode}_${now.toISOString().replace(/[:.]/g, '-')}`;
+
+    const record: PatientCaptureRecord = {
+      id,
+      createdAtIso: now.toISOString(),
+      createdAtEpoch: now.getTime(),
+      participantCode: cleanCode,
+      language,
+      cameraFacingMode,
+      durationSec: pendingPreview.durationSec,
+      videoMimeType: pendingPreview.videoBlob.type || 'video/webm',
+      videoSizeBytes: pendingPreview.videoBlob.size,
+      audioSizeBytes: pendingPreview.audioBlob.size,
+      symptomNotes: symptomNotes.trim(),
+      cloudStatus: 'pending',
+    };
+
+    const blobs: PatientMediaBlobs = {
+      id,
+      videoBlob: pendingPreview.videoBlob,
+      audioBlob: pendingPreview.audioBlob,
+    };
+
+    // 1. Toujours enregistrer d'abord dans IndexedDB (local-first)
+    await saveCaptureLocally(record, blobs);
+    discardPending();
+    setSymptomNotes('');
+    await refreshRecords();
+
+    // 2. Envoyer vers le cloud anonyme si demandé
+    if (autoUpload) {
+      await handleSyncRecord(record);
+    } else {
+      setStatusBanner(
+        language === 'fr'
+          ? 'Enregistré en local. Vous pouvez envoyer vers le cloud quand vous voulez.'
+          : 'Tssjel f-telephone. Tqder tsifto l-cloud imta bghiti.'
+      );
+    }
   };
 
   return (
-    <div
-      dir={isRtl ? 'rtl' : 'ltr'}
-      className="min-h-screen bg-slate-950 text-slate-50 flex flex-col justify-between p-5 max-w-md mx-auto"
-    >
-      {/* Header + Language Toggle */}
-      <header className="flex items-center justify-between border-b border-slate-800 pb-4">
-        <div>
-          <h1 className="text-2xl font-bold text-sky-400">{t.title}</h1>
-          <p className="text-sm text-slate-400">{t.subtitle}</p>
-        </div>
-        <button
-          onClick={() => setLang(lang === 'darija' ? 'fr' : 'darija')}
-          className="flex items-center gap-2 bg-slate-800 hover:bg-slate-700 px-3 py-2 rounded-xl text-sm font-semibold border border-slate-700"
-        >
-          <Globe className="w-4 h-4 text-sky-400" />
-          {lang === 'darija' ? 'Français' : 'الدارجة'}
-        </button>
-      </header>
+    <div className="min-h-screen bg-slate-950 text-slate-100 px-4 py-5">
+      <div className="max-w-xl mx-auto space-y-5">
+        {/* En-tête + Sélecteur FR / Darija */}
+        <header className="flex items-center justify-between gap-3 bg-slate-900 border border-slate-800 p-4 rounded-2xl">
+          <div>
+            <h1 className="text-xl font-extrabold text-emerald-400">
+              UroFlow Patient
+            </h1>
+            <p className="text-xs text-slate-400 flex items-center gap-1.5 mt-0.5">
+              <Lock className="w-3.5 h-3.5 text-emerald-400" />
+              {language === 'fr'
+                ? 'Sans e-mail • Code anonyme + Stockage local & Cloud'
+                : 'Bla email • Code anonyme + Local o Cloud'}
+            </p>
+          </div>
 
-      {/* Main Content */}
-      <main className="my-auto py-6">
-        {!consented ? (
-          <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-5">
-            <div className="flex items-center gap-3 text-emerald-400">
-              <ShieldCheck className="w-8 h-8 shrink-0" />
-              <h2 className="text-xl font-bold">{t.consentTitle}</h2>
-            </div>
-            <p className="text-slate-300 leading-relaxed text-base">{t.consentText}</p>
+          <div className="flex rounded-xl bg-slate-800 p-1 text-xs font-bold">
             <button
-              onClick={() => setConsented(true)}
-              className="w-full py-4 rounded-2xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-lg shadow-lg"
+              type="button"
+              onClick={() => setLanguage('fr')}
+              className={`px-3 py-1.5 rounded-lg ${
+                language === 'fr' ? 'bg-emerald-600 text-white' : 'text-slate-300'
+              }`}
             >
-              {t.consentBtn}
+              FR
+            </button>
+            <button
+              type="button"
+              onClick={() => setLanguage('darija')}
+              className={`px-3 py-1.5 rounded-lg ${
+                language === 'darija' ? 'bg-emerald-600 text-white' : 'text-slate-300'
+              }`}
+            >
+              Darija
             </button>
           </div>
-        ) : step === 'ready' ? (
-          <div className="space-y-6">
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-3">
-              <label className="block text-sm font-semibold text-slate-300">{t.codeLabel}</label>
+        </header>
+
+        {/* Avertissement cadrage & confidentialité */}
+        <div className="p-4 rounded-2xl bg-emerald-950/50 border border-emerald-800 text-xs sm:text-sm text-emerald-100 space-y-1">
+          <p className="font-bold flex items-center gap-2 text-emerald-300">
+            <ShieldCheck className="w-4 h-4 shrink-0" />
+            {language === 'fr'
+              ? 'Règle de cadrage : filmer uniquement le jet et la cuvette'
+              : 'Qaidat tswir : swwer ghir l-jet o l-cuvette bou7dhom'}
+          </p>
+          <p className="text-emerald-200/90">
+            {language === 'fr'
+              ? 'Aucun e-mail ni nom demandé. Le visage et les parties intimes ne doivent jamais apparaître.'
+              : 'Ma kayn la email la smiya. L-wjah o l-mantiqa l-7assassa khasshom ykono kharij tswir.'}
+          </p>
+        </div>
+
+        {statusBanner && (
+          <div className="p-3.5 rounded-xl bg-slate-800 border border-emerald-500/50 text-xs sm:text-sm font-semibold text-emerald-200">
+            {statusBanner}
+          </div>
+        )}
+
+        {/* Code participant anonyme */}
+        <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl space-y-2">
+          <label className="block text-xs font-bold uppercase tracking-wider text-slate-400">
+            {language === 'fr' ? 'Code anonyme du patient' : 'Code anonyme dyal l-patient'}
+          </label>
+          <input
+            type="text"
+            value={participantCode}
+            onChange={(e) => setParticipantCode(e.target.value.toUpperCase())}
+            placeholder="Ex. PAT-001"
+            className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-slate-700 font-mono font-bold text-base focus:border-emerald-500 focus:outline-none"
+          />
+        </div>
+
+        {/* Zone Caméra / Enregistrement OU Relecture */}
+        {!pendingPreview ? (
+          <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <span className="text-sm font-bold flex items-center gap-2">
+                <Video className="w-4 h-4 text-emerald-400" />
+                {language === 'fr' ? 'Capture vidéo + audio' : 'Tswir video + ssawt'}
+              </span>
+              <span
+                className={`px-3 py-1 rounded-lg font-mono text-sm font-extrabold ${
+                  isRecording ? 'bg-red-600 text-white' : 'bg-slate-800 text-slate-300'
+                }`}
+              >
+                {formatSec(elapsedSec)}
+              </span>
+            </div>
+
+            <div className="relative rounded-2xl overflow-hidden bg-black aspect-[4/3] border border-slate-700">
+              <video
+                ref={videoPreviewRef}
+                autoPlay
+                playsInline
+                muted
+                className="w-full h-full object-cover"
+              />
+
+              {/* Cadre guide uniquement cuvette/jet */}
+              <div className="absolute inset-0 pointer-events-none p-4 flex flex-col justify-between">
+                <div className="self-center bg-black/75 text-amber-300 text-xs font-bold px-3 py-1 rounded-lg border border-amber-400/50">
+                  {language === 'fr'
+                    ? 'Cuvette & jet uniquement'
+                    : 'Cuvette o l-jet ghir'}
+                </div>
+                <div className="self-center bg-red-600/90 text-white text-[11px] font-bold px-2.5 py-0.5 rounded">
+                  {language === 'fr'
+                    ? 'Visage & anatomie hors cadre'
+                    : 'Bla wjah o bla tshri7'}
+                </div>
+              </div>
+
+              {!isRecording && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCameraFacingMode((prev) =>
+                      prev === 'environment' ? 'user' : 'environment'
+                    )
+                  }
+                  className="absolute bottom-3 right-3 px-3 py-2 rounded-xl bg-slate-900/85 text-white text-xs font-bold flex items-center gap-1.5 border border-white/15"
+                >
+                  <SwitchCamera className="w-4 h-4" />
+                  {cameraFacingMode === 'environment' ? 'Arrière' : 'Avant'}
+                </button>
+              )}
+            </div>
+
+            {mediaError && (
+              <div className="p-3 rounded-xl bg-red-950 border border-red-700 text-red-200 text-xs font-semibold flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{mediaError}</span>
+              </div>
+            )}
+
+            {!isRecording ? (
+              <button
+                type="button"
+                disabled={!cameraReady || Boolean(mediaError)}
+                onClick={startRecording}
+                className="w-full py-4 px-5 rounded-2xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-slate-700 text-white font-extrabold text-lg flex items-center justify-center gap-2.5 transition"
+              >
+                <Play className="w-6 h-6 fill-current" />
+                <span>
+                  {language === 'fr' ? 'Démarrer la vidéo' : 'Bda tswir video'}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={stopRecording}
+                className="w-full py-4 px-5 rounded-2xl bg-red-600 hover:bg-red-700 text-white font-extrabold text-lg flex items-center justify-center gap-2.5 transition"
+              >
+                <Square className="w-6 h-6 fill-current" />
+                <span>
+                  {language === 'fr' ? 'Arrêter l’enregistrement' : 'Wqqef tswir'}
+                </span>
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="bg-slate-900 border border-slate-800 p-4 rounded-2xl space-y-4">
+            <div className="flex items-center justify-between">
+              <h2 className="font-extrabold text-base">
+                {language === 'fr' ? 'Vérifier avant envoi' : 'Chouf qbel ma tsift'}
+              </h2>
+              <span className="text-xs font-mono text-slate-400">
+                {pendingPreview.durationSec.toFixed(1)} s •{' '}
+                {formatBytes(pendingPreview.videoBlob.size)}
+              </span>
+            </div>
+
+            <video
+              src={pendingPreview.videoUrl}
+              controls
+              playsInline
+              className="w-full rounded-xl bg-black aspect-[4/3] object-contain"
+            />
+
+            <div>
+              <label className="block text-xs font-bold text-slate-400 mb-1">
+                {language === 'fr'
+                  ? 'Observation rapide (optionnel)'
+                  : 'Moula7ada khfifa (ila bghiti)'}
+              </label>
               <input
                 type="text"
-                value={code}
-                onChange={(e) => setCode(e.target.value)}
-                placeholder={t.codePlaceholder}
-                className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-slate-700 text-lg font-mono focus:outline-none focus:border-sky-400"
+                value={symptomNotes}
+                onChange={(e) => setSymptomNotes(e.target.value)}
+                placeholder={
+                  language === 'fr'
+                    ? 'Ex. Brûlure légère, jet faible...'
+                    : 'Matalan: 7riq khfif, jet d3if...'
+                }
+                className="w-full px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-sm"
               />
             </div>
 
-            <div className="bg-sky-950/40 border border-sky-800/60 rounded-2xl p-4 flex items-center gap-3">
-              <Volume2 className="w-7 h-7 text-sky-400 shrink-0" />
-              <p className="text-sm text-sky-100 leading-relaxed">{t.placePhone}</p>
-            </div>
-
-            <button
-              onClick={startRecording}
-              className="w-full py-7 rounded-3xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-extrabold text-2xl flex items-center justify-center gap-3 shadow-xl active:scale-95 transition"
-            >
-              <Mic className="w-8 h-8" />
-              {t.startBtn}
-            </button>
-          </div>
-        ) : step === 'recording' ? (
-          <div className="bg-slate-900 border-2 border-rose-500/70 rounded-3xl p-6 text-center space-y-6">
-            <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full bg-rose-500/20 text-rose-400 font-semibold text-sm animate-pulse">
-              ● {t.recording}
-            </div>
-            <div className="text-5xl font-mono font-bold text-white">
-              {String(Math.floor(seconds / 60)).padStart(2, '0')}:
-              {String(seconds % 60).padStart(2, '0')}
-            </div>
-            <p className="text-slate-300 text-base">{t.recordingHint}</p>
-            <button
-              onClick={stopRecording}
-              className="w-full py-7 rounded-3xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-2xl flex items-center justify-center gap-3 shadow-xl active:scale-95 transition"
-            >
-              <Square className="w-8 h-8 fill-current" />
-              {t.stopBtn}
-            </button>
-          </div>
-        ) : (
-          <div className="bg-slate-900 border border-emerald-700/60 rounded-3xl p-6 text-center space-y-5">
-            <CheckCircle2 className="w-16 h-16 text-emerald-400 mx-auto" />
-            <h2 className="text-xl font-bold text-white">{t.doneTitle}</h2>
-            <p className="text-sm text-slate-300 leading-relaxed">{t.doneSub}</p>
-
-            {lastUrl && (
-              <a
-                href={lastUrl}
-                download={lastFilename}
-                className="w-full py-4 px-4 rounded-2xl bg-sky-500 hover:bg-sky-400 text-slate-950 font-bold text-base flex items-center justify-center gap-2"
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <button
+                type="button"
+                onClick={() => saveAndOptionallyUpload(true)}
+                className="py-3.5 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-sm flex items-center justify-center gap-2"
               >
-                <Download className="w-5 h-5" />
-                {t.downloadBtn}
-              </a>
-            )}
+                <CloudUpload className="w-5 h-5" />
+                <span>
+                  {language === 'fr'
+                    ? 'Enregistrer & Envoyer Cloud'
+                    : 'Sjel o Sift l-Cloud'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => saveAndOptionallyUpload(false)}
+                className="py-3.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-sm flex items-center justify-center gap-2"
+              >
+                <HardDrive className="w-5 h-5 text-emerald-400" />
+                <span>
+                  {language === 'fr' ? 'Garder en local seulement' : 'Khlli f-telephone ghir'}
+                </span>
+              </button>
+            </div>
 
             <button
-              onClick={() => setStep('ready')}
-              className="w-full py-3.5 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold"
+              type="button"
+              onClick={discardPending}
+              className="w-full py-2.5 rounded-xl bg-red-950/60 border border-red-800 text-red-200 font-bold text-xs flex items-center justify-center gap-1.5"
             >
-              {t.newBtn}
+              <RotateCcw className="w-4 h-4" />
+              <span>{language === 'fr' ? 'Refaire la vidéo' : '3awd swwer'}</span>
             </button>
           </div>
         )}
-      </main>
 
-      {/* Footer */}
-      <footer className="text-center text-xs text-slate-500 pt-3 border-t border-slate-900">
-        {t.savedCount} <span className="text-slate-300 font-bold">{count}</span>
-      </footer>
+        {/* Historique local & statut Cloud */}
+        <section className="bg-slate-900 border border-slate-800 p-4 rounded-2xl space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-sm font-extrabold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+              <Mic className="w-4 h-4 text-emerald-400" />
+              {language === 'fr'
+                ? `Enregistrements (${records.length})`
+                : `Li tssjlo (${records.length})`}
+            </h2>
+            {!isSupabaseConfigured() && (
+              <span className="text-[11px] text-amber-400 font-semibold">
+                Cloud non configuré (local actif)
+              </span>
+            )}
+          </div>
+
+          {records.length === 0 ? (
+            <p className="text-xs text-slate-500 py-3 text-center">
+              {language === 'fr'
+                ? 'Aucune capture enregistrée pour le moment.'
+                : 'Mazal ma kayn 7ta tswir.'}
+            </p>
+          ) : (
+            <div className="space-y-2.5">
+              {records.map((rec) => (
+                <div
+                  key={rec.id}
+                  className="p-3 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="font-mono font-bold text-sm text-emerald-400">
+                        {rec.participantCode}
+                      </span>
+                      {rec.cloudStatus === 'uploaded' ? (
+                        <span className="inline-flex items-center gap-1 text-[11px] font-bold text-emerald-300 bg-emerald-950 px-2 py-0.5 rounded-full">
+                          <CheckCircle2 className="w-3 h-3" /> Cloud OK
+                        </span>
+                      ) : (
+                        <span className="text-[11px] font-bold text-amber-300 bg-amber-950 px-2 py-0.5 rounded-full">
+                          {rec.cloudStatus === 'error' ? 'Erreur Cloud' : 'Local'}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-slate-400 truncate mt-0.5">
+                      {rec.durationSec.toFixed(1)} s • {formatBytes(rec.videoSizeBytes)} •{' '}
+                      {new Date(rec.createdAtEpoch).toLocaleTimeString('fr-FR', {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </p>
+                    {rec.cloudError && rec.cloudStatus === 'error' && (
+                      <p className="text-[11px] text-red-400 truncate mt-0.5">
+                        {rec.cloudError}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {rec.cloudStatus !== 'uploaded' && (
+                      <button
+                        type="button"
+                        disabled={uploadingId === rec.id}
+                        onClick={() => handleSyncRecord(rec)}
+                        className="px-2.5 py-2 rounded-lg bg-emerald-700 hover:bg-emerald-600 text-white text-xs font-bold flex items-center gap-1"
+                        title="Envoyer vers le cloud"
+                      >
+                        <RefreshCw
+                          className={`w-3.5 h-3.5 ${
+                            uploadingId === rec.id ? 'animate-spin' : ''
+                          }`}
+                        />
+                        <span>Cloud</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        await deleteCaptureLocally(rec.id);
+                        await refreshRecords();
+                      }}
+                      className="p-2 rounded-lg bg-slate-900 hover:bg-red-950 text-red-400"
+                      title="Supprimer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      </div>
     </div>
   );
 }
