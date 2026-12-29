@@ -14,7 +14,19 @@ import {
   HardDrive,
   Lock,
   RefreshCw,
+  Download,
 } from 'lucide-react';
+
+declare global {
+  interface Window {
+    JSZip?: {
+      new (): {
+        file: (name: string, data: Blob | string) => void;
+        generateAsync: (options: { type: 'blob' }) => Promise<Blob>;
+      };
+    };
+  }
+}
 
 // ============================================================================
 // 1. CONFIGURATION CLOUD (SUPABASE ANONYME — SANS E-MAIL PATIENT)
@@ -217,6 +229,21 @@ async function uploadBlobToSupabaseStorage(
   }
 }
 
+function buildMetadataPayload(record: PatientCaptureRecord) {
+  return {
+    id: record.id,
+    createdAtIso: record.createdAtIso,
+    participantCode: record.participantCode,
+    language: record.language,
+    cameraFacingMode: record.cameraFacingMode,
+    durationSec: record.durationSec,
+    videoMimeType: record.videoMimeType,
+    videoSizeBytes: record.videoSizeBytes,
+    audioSizeBytes: record.audioSizeBytes,
+    symptomNotes: record.symptomNotes,
+  };
+}
+
 async function uploadCaptureToCloud(
   record: PatientCaptureRecord,
   blobs: PatientMediaBlobs
@@ -232,27 +259,48 @@ async function uploadCaptureToCloud(
 
   await uploadBlobToSupabaseStorage(token, `${folder}/video.${videoExt}`, blobs.videoBlob);
 
-  const metaPayload = {
-    id: record.id,
-    createdAtIso: record.createdAtIso,
-    participantCode: record.participantCode,
-    language: record.language,
-    cameraFacingMode: record.cameraFacingMode,
-    durationSec: record.durationSec,
-    videoMimeType: record.videoMimeType,
-    videoSizeBytes: record.videoSizeBytes,
-    audioSizeBytes: record.audioSizeBytes,
-    symptomNotes: record.symptomNotes,
-  };
-
-  const metaBlob = new Blob([JSON.stringify(metaPayload, null, 2)], {
+  const metaBlob = new Blob([JSON.stringify(buildMetadataPayload(record), null, 2)], {
     type: 'application/json',
   });
   await uploadBlobToSupabaseStorage(token, `${folder}/metadata.json`, metaBlob);
 }
 
 // ============================================================================
-// 4. UTILITAIRES MÉDIA & FORMATAGE
+// 4. EXPORT ZIP LOCAL (JSZip chargé via index.html)
+// ============================================================================
+
+async function downloadCaptureZip(
+  record: PatientCaptureRecord,
+  blobs: PatientMediaBlobs
+): Promise<void> {
+  const JSZipCtor = window.JSZip;
+  if (!JSZipCtor) {
+    throw new Error('JSZip non chargé. Vérifiez la balise <script> dans index.html.');
+  }
+
+  const zip = new JSZipCtor();
+  const videoExt = blobs.videoBlob.type.includes('mp4') ? 'mp4' : 'webm';
+  const safeId = record.id.replace(/[^a-zA-Z0-9_-]/g, '_');
+
+  zip.file(`${safeId}_video.${videoExt}`, blobs.videoBlob);
+  zip.file(
+    `${safeId}_metadata.json`,
+    JSON.stringify(buildMetadataPayload(record), null, 2)
+  );
+
+  const zipBlob = await zip.generateAsync({ type: 'blob' });
+  const url = URL.createObjectURL(zipBlob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `${safeId}.zip`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ============================================================================
+// 5. UTILITAIRES MÉDIA & FORMATAGE
 // ============================================================================
 
 function getSupportedVideoMime(): string {
@@ -285,7 +333,7 @@ function formatBytes(bytes: number): string {
 }
 
 // ============================================================================
-// 5. COMPOSANT PRINCIPAL UROFLOW PATIENT (AVEC VIDÉO + CLOUD ANONYME)
+// 6. COMPOSANT PRINCIPAL UROFLOW PATIENT (AVEC VIDÉO + CLOUD ANONYME + ZIP)
 // ============================================================================
 
 export default function App() {
@@ -316,6 +364,7 @@ export default function App() {
 
   const [records, setRecords] = useState<PatientCaptureRecord[]>([]);
   const [uploadingId, setUploadingId] = useState<string | null>(null);
+  const [zippingId, setZippingId] = useState<string | null>(null);
   const [statusBanner, setStatusBanner] = useState<string | null>(null);
 
   useEffect(() => {
@@ -450,6 +499,25 @@ export default function App() {
     }
   };
 
+  const buildDraftRecord = (now: Date): PatientCaptureRecord => {
+    const cleanCode = (participantCode.trim() || 'PAT-001').toUpperCase();
+    const id = `${cleanCode}_${now.toISOString().replace(/[:.]/g, '-')}`;
+    return {
+      id,
+      createdAtIso: now.toISOString(),
+      createdAtEpoch: now.getTime(),
+      participantCode: cleanCode,
+      language,
+      cameraFacingMode,
+      durationSec: pendingPreview?.durationSec || 0,
+      videoMimeType: pendingPreview?.videoBlob.type || 'video/webm',
+      videoSizeBytes: pendingPreview?.videoBlob.size || 0,
+      audioSizeBytes: pendingPreview?.audioBlob.size || 0,
+      symptomNotes: symptomNotes.trim(),
+      cloudStatus: 'pending',
+    };
+  };
+
   const handleSyncRecord = async (rec: PatientCaptureRecord) => {
     setUploadingId(rec.id);
     try {
@@ -487,27 +555,9 @@ export default function App() {
 
   const saveAndOptionallyUpload = async (autoUpload: boolean) => {
     if (!pendingPreview) return;
-    const now = new Date();
-    const cleanCode = (participantCode.trim() || 'PAT-001').toUpperCase();
-    const id = `${cleanCode}_${now.toISOString().replace(/[:.]/g, '-')}`;
-
-    const record: PatientCaptureRecord = {
-      id,
-      createdAtIso: now.toISOString(),
-      createdAtEpoch: now.getTime(),
-      participantCode: cleanCode,
-      language,
-      cameraFacingMode,
-      durationSec: pendingPreview.durationSec,
-      videoMimeType: pendingPreview.videoBlob.type || 'video/webm',
-      videoSizeBytes: pendingPreview.videoBlob.size,
-      audioSizeBytes: pendingPreview.audioBlob.size,
-      symptomNotes: symptomNotes.trim(),
-      cloudStatus: 'pending',
-    };
-
+    const record = buildDraftRecord(new Date());
     const blobs: PatientMediaBlobs = {
-      id,
+      id: record.id,
       videoBlob: pendingPreview.videoBlob,
       audioBlob: pendingPreview.audioBlob,
     };
@@ -528,6 +578,53 @@ export default function App() {
     }
   };
 
+  const handleDownloadPendingZip = async () => {
+    if (!pendingPreview) return;
+    setZippingId('pending');
+    try {
+      const record = buildDraftRecord(new Date());
+      const blobs: PatientMediaBlobs = {
+        id: record.id,
+        videoBlob: pendingPreview.videoBlob,
+        audioBlob: pendingPreview.audioBlob,
+      };
+      await saveCaptureLocally(record, blobs);
+      await downloadCaptureZip(record, blobs);
+      discardPending();
+      setSymptomNotes('');
+      await refreshRecords();
+      setStatusBanner(
+        language === 'fr'
+          ? `Archive ZIP téléchargée (${record.id}.zip).`
+          : `ZIP ttelechargea (${record.id}.zip).`
+      );
+    } catch (err: any) {
+      setStatusBanner(err?.message || 'Erreur lors de la création du ZIP.');
+    } finally {
+      setZippingId(null);
+    }
+  };
+
+  const handleDownloadRecordZip = async (rec: PatientCaptureRecord) => {
+    setZippingId(rec.id);
+    try {
+      const media = await getMediaLocally(rec.id);
+      if (!media) {
+        throw new Error('Fichier média introuvable en local.');
+      }
+      await downloadCaptureZip(rec, media);
+      setStatusBanner(
+        language === 'fr'
+          ? `Archive ZIP téléchargée pour ${rec.participantCode}.`
+          : `ZIP ttelechargea l-${rec.participantCode}.`
+      );
+    } catch (err: any) {
+      setStatusBanner(err?.message || 'Erreur lors du téléchargement ZIP.');
+    } finally {
+      setZippingId(null);
+    }
+  };
+
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100 px-4 py-5">
       <div className="max-w-xl mx-auto space-y-5">
@@ -539,8 +636,8 @@ export default function App() {
             <p className="text-xs text-slate-400 flex items-center gap-1.5 mt-0.5">
               <Lock className="w-3.5 h-3.5 text-emerald-400" />
               {language === 'fr'
-                ? 'Sans e-mail • Code anonyme + Stockage local & Cloud'
-                : 'Bla email • Code anonyme + Local o Cloud'}
+                ? 'Sans e-mail • Code anonyme + ZIP local & Cloud'
+                : 'Bla email • Code anonyme + ZIP local o Cloud'}
             </p>
           </div>
 
@@ -739,15 +836,27 @@ export default function App() {
 
               <button
                 type="button"
-                onClick={() => saveAndOptionallyUpload(false)}
-                className="py-3.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-sm flex items-center justify-center gap-2"
+                disabled={zippingId === 'pending'}
+                onClick={handleDownloadPendingZip}
+                className="py-3.5 px-4 rounded-xl bg-sky-700 hover:bg-sky-600 disabled:bg-slate-700 text-white font-extrabold text-sm flex items-center justify-center gap-2"
               >
-                <HardDrive className="w-5 h-5 text-emerald-400" />
+                <Download className="w-5 h-5" />
                 <span>
-                  {language === 'fr' ? 'Garder en local seulement' : 'Khlli f-telephone ghir'}
+                  {language === 'fr' ? 'Télécharger le ZIP (local)' : 'Telecharger ZIP'}
                 </span>
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => saveAndOptionallyUpload(false)}
+              className="w-full py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 text-white font-bold text-sm flex items-center justify-center gap-2"
+            >
+              <HardDrive className="w-5 h-5 text-emerald-400" />
+              <span>
+                {language === 'fr' ? 'Garder en local seulement' : 'Khlli f-telephone ghir'}
+              </span>
+            </button>
 
             <button
               type="button"
@@ -813,6 +922,16 @@ export default function App() {
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={zippingId === rec.id}
+                      onClick={() => handleDownloadRecordZip(rec)}
+                      className="px-2.5 py-2 rounded-lg bg-sky-700 hover:bg-sky-600 disabled:bg-slate-800 text-white text-xs font-bold flex items-center gap-1"
+                      title="Télécharger l'archive ZIP"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>ZIP</span>
+                    </button>
                     {rec.cloudStatus !== 'uploaded' && (
                       <button
                         type="button"
